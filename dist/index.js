@@ -6702,6 +6702,36 @@ let Tracker = (_dec = Object(mobx_react__WEBPACK_IMPORTED_MODULE_0__["inject"])(
   constructor(...args) {
     super(...args);
 
+    _defineProperty(this, "cancelRetry", () => {
+      document.removeEventListener('visibilitychange', this.handleReturn);
+      this.leftSearch = false;
+      this.pendingChallenge = null;
+    });
+
+    _defineProperty(this, "handleChallenge", event => {
+      // Background tabs and separate windows do not imply a return to this tab.
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      this.cancelRetry();
+      this.pendingChallenge = this.trackerSearchStore.challengeRequired;
+      document.addEventListener('visibilitychange', this.handleReturn);
+    });
+
+    _defineProperty(this, "handleReturn", () => {
+      if (document.hidden) {
+        this.leftSearch = true;
+        return;
+      }
+
+      if (!this.leftSearch) return;
+      const challenge = this.pendingChallenge;
+      this.cancelRetry();
+      const trackerSearch = this.trackerSearchStore;
+
+      if (trackerSearch && trackerSearch.challengeRequired === challenge) {
+        trackerSearch.retryChallenge();
+      }
+    });
+
     _defineProperty(this, "handleClick", e => {
       e.preventDefault();
       const wasSelected = this.rootStore.profiles.isSelectedTracker(this.trackerStore.id);
@@ -6760,6 +6790,7 @@ let Tracker = (_dec = Object(mobx_react__WEBPACK_IMPORTED_MODULE_0__["inject"])(
   }
 
   componentWillUnmount() {
+    this.cancelRetry();
     this.trackerStore.deattach();
   }
 
@@ -6805,6 +6836,7 @@ let Tracker = (_dec = Object(mobx_react__WEBPACK_IMPORTED_MODULE_0__["inject"])(
       } else if (trackerSearchStore.challengeRequired) {
         searchState = react__WEBPACK_IMPORTED_MODULE_1___default.a.createElement("a", {
           className: "tracker__challenge",
+          onClick: this.handleChallenge,
           target: "_blank",
           href: trackerSearchStore.challengeRequired.url || tracker.meta.trackerURL,
           title: chrome.i18n.getMessage('passChallenge')

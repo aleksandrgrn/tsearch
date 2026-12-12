@@ -66903,6 +66903,7 @@ const logger = Object(_tools_getLogger__WEBPACK_IMPORTED_MODULE_1__["default"])(
  * @property {function:Promise} searchWrapper
  * @property {function} search
  * @property {function} searchNext
+ * @property {function} retryChallenge
  * @property {*} tracker
  * @property {*} query
  * @property {*} queryHighlightMap
@@ -66921,8 +66922,9 @@ const TrackerSearchStore = mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["types"]
   }))
 }).actions(self => {
   let urlSet = null;
+  let retry = null;
   return {
-    searchWrapper: Object(mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["flow"])(function* (searchFn) {
+    searchWrapper: Object(mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["flow"])(function* (searchFn, page, retrying = false) {
       const {
         id,
         queryHighlightMap,
@@ -66933,6 +66935,9 @@ const TrackerSearchStore = mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["types"]
       rootStore = Object(mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["getParentOfType"])(self, _RootStore__WEBPACK_IMPORTED_MODULE_2__["default"]);
       const defineCategory = rootStore.options.options.defineCategory;
       self.state = 'pending';
+      self.challengeRequired = undefined;
+      self.authRequired = undefined;
+      retry = null;
 
       try {
         const tracker = self.tracker;
@@ -66963,7 +66968,9 @@ const TrackerSearchStore = mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["types"]
           self.state = 'done';
         }
 
-        return prepSearchResults(id, queryHighlightMap, queryRateScheme, result.results, defineCategory, urlSet);
+        const results = prepSearchResults(id, queryHighlightMap, queryRateScheme, result.results, defineCategory, urlSet);
+        if (retrying && Object(mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["isAlive"])(self)) page.appendResults(id, results);
+        return results;
       } catch (err) {
         if (Object(mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["isAlive"])(self)) {
           self.state = 'error';
@@ -66977,6 +66984,8 @@ const TrackerSearchStore = mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["types"]
           }
         } else if (err.code === 'CHALLENGE_REQUIRED') {
           if (Object(mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["isAlive"])(self)) {
+            // Keep the exact request and its original page, including pagination.
+            if (page) retry = () => self.searchWrapper(searchFn, page, true);
             self.challengeRequired = {
               url: err.url
             };
@@ -66987,20 +66996,24 @@ const TrackerSearchStore = mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["types"]
       }
     }),
 
-    search() {
-      return self.searchWrapper(() => {
-        return self.tracker.worker.search(self.query);
-      });
+    retryChallenge() {
+      if (retry && self.challengeRequired) return retry();
     },
 
-    searchNext() {
+    search(page) {
+      return self.searchWrapper(() => {
+        return self.tracker.worker.search(self.query);
+      }, page);
+    },
+
+    searchNext(page) {
       const {
         nextQuery
       } = self;
       if (!nextQuery) return Promise.resolve();
       return self.searchWrapper(() => {
         return self.tracker.worker.searchNext(nextQuery);
-      });
+      }, page);
     },
 
     setUrlSet(value) {
@@ -67085,7 +67098,7 @@ const SearchStore = mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["types"].model(
 }).actions(self => {
   const urlSet = new Set();
   return {
-    searchWrapper: Object(mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["flow"])(function* (serachFn) {
+    searchWrapper: Object(mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["flow"])(function* (searchFn) {
       self.state = 'pending';
 
       try {
@@ -67105,8 +67118,10 @@ const SearchStore = mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["types"].model(
         }
 
         yield Promise.all(rootStore.profiles.prepSelectedTrackerIds.map(trackerId => {
+          const current = self.trackerSearch.get(trackerId);
+          if (current && (current.challengeRequired || current.state === 'pending')) return;
           const trackerSearch = self.createTrackerSearch(trackerId);
-          return serachFn(trackerSearch).then(results => {
+          return searchFn(trackerSearch, page).then(results => {
             if (Object(mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["isAlive"])(self)) {
               if (results) {
                 page.appendResults(trackerId, results);
@@ -67128,14 +67143,14 @@ const SearchStore = mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["types"].model(
     }),
 
     search() {
-      return self.searchWrapper(trackerSearch => {
-        return trackerSearch.search();
+      return self.searchWrapper((trackerSearch, page) => {
+        return trackerSearch.search(page);
       });
     },
 
     searchNext() {
-      return self.searchWrapper(trackerSearch => {
-        return trackerSearch.searchNext();
+      return self.searchWrapper((trackerSearch, page) => {
+        return trackerSearch.searchNext(page);
       });
     },
 
@@ -67219,7 +67234,7 @@ const SearchStore = mobx_state_tree__WEBPACK_IMPORTED_MODULE_0__["types"].model(
       const prepSelectedTrackerIds = rootStore.profiles.prepSelectedTrackerIds;
 
       for (let trackerSearch of self.trackerSearch.values()) {
-        if (trackerSearch.nextQuery) {
+        if (trackerSearch.state === 'done' && trackerSearch.nextQuery) {
           if (prepSelectedTrackerIds.indexOf(trackerSearch.id) !== -1) {
             return true;
           }

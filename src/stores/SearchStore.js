@@ -22,6 +22,7 @@ const logger = getLogger('SearchStore');
  * @property {function:Promise} searchWrapper
  * @property {function} search
  * @property {function} searchNext
+ * @property {function} retryChallenge
  * @property {*} tracker
  * @property {*} query
  * @property {*} queryHighlightMap
@@ -39,12 +40,16 @@ const TrackerSearchStore = types.model('TrackerSearchStore', {
   })),
 }).actions((self) => {
   let urlSet = null;
+  let retry = null;
   return {
-    searchWrapper: flow(function* (searchFn) {
+    searchWrapper: flow(function* (searchFn, page, retrying = false) {
       const {id, queryHighlightMap, queryRateScheme} = self;
       const /**RootStore*/rootStore = getParentOfType(self, RootStore);
       const defineCategory = rootStore.options.options.defineCategory;
       self.state = 'pending';
+      self.challengeRequired = undefined;
+      self.authRequired = undefined;
+      retry = null;
       try {
         const tracker = self.tracker;
         if (!tracker) {
@@ -68,7 +73,9 @@ const TrackerSearchStore = types.model('TrackerSearchStore', {
           self.nextQuery = result.nextPageRequest;
           self.state = 'done';
         }
-        return prepSearchResults(id, queryHighlightMap, queryRateScheme, result.results, defineCategory, urlSet);
+        const results = prepSearchResults(id, queryHighlightMap, queryRateScheme, result.results, defineCategory, urlSet);
+        if (retrying && isAlive(self)) page.appendResults(id, results);
+        return results;
       } catch (err) {
         if (isAlive(self)) {
           self.state = 'error';
@@ -82,6 +89,8 @@ const TrackerSearchStore = types.model('TrackerSearchStore', {
         } else
         if (err.code === 'CHALLENGE_REQUIRED') {
           if (isAlive(self)) {
+            // Keep the exact request and its original page, including pagination.
+            if (page) retry = () => self.searchWrapper(searchFn, page, true);
             self.challengeRequired = {
               url: err.url
             };
@@ -91,18 +100,21 @@ const TrackerSearchStore = types.model('TrackerSearchStore', {
         }
       }
     }),
-    search() {
+    retryChallenge() {
+      if (retry && self.challengeRequired) return retry();
+    },
+    search(page) {
       return self.searchWrapper(() => {
         return self.tracker.worker.search(self.query);
-      });
+      }, page);
     },
-    searchNext() {
+    searchNext(page) {
       const {nextQuery} = self;
       if (!nextQuery) return Promise.resolve();
 
       return self.searchWrapper(() => {
         return self.tracker.worker.searchNext(nextQuery);
-      });
+      }, page);
     },
     setUrlSet(value) {
       urlSet = value;
@@ -181,7 +193,7 @@ const SearchStore = types.model('SearchStore', {
 }).actions(self => {
   const urlSet = new Set();
   return {
-    searchWrapper: flow(function* (serachFn) {
+    searchWrapper: flow(function* (searchFn) {
       self.state = 'pending';
       try {
         const /**RootStore*/rootStore = getParentOfType(self, RootStore);
@@ -198,8 +210,10 @@ const SearchStore = types.model('SearchStore', {
         }
 
         yield Promise.all(rootStore.profiles.prepSelectedTrackerIds.map(trackerId => {
+          const current = self.trackerSearch.get(trackerId);
+          if (current && (current.challengeRequired || current.state === 'pending')) return;
           const trackerSearch = self.createTrackerSearch(trackerId);
-          return serachFn(trackerSearch).then((results) => {
+          return searchFn(trackerSearch, page).then((results) => {
             if (isAlive(self)) {
               if (results) {
                 page.appendResults(trackerId, results);
@@ -219,13 +233,13 @@ const SearchStore = types.model('SearchStore', {
       }
     }),
     search() {
-      return self.searchWrapper((trackerSearch) => {
-        return trackerSearch.search();
+      return self.searchWrapper((trackerSearch, page) => {
+        return trackerSearch.search(page);
       });
     },
     searchNext() {
-      return self.searchWrapper((trackerSearch) => {
-        return trackerSearch.searchNext();
+      return self.searchWrapper((trackerSearch, page) => {
+        return trackerSearch.searchNext(page);
       });
     },
     requestQueryDescription() {
@@ -294,7 +308,7 @@ const SearchStore = types.model('SearchStore', {
       const /**RootStore*/rootStore = getParentOfType(self, RootStore);
       const prepSelectedTrackerIds = rootStore.profiles.prepSelectedTrackerIds;
       for (let trackerSearch of self.trackerSearch.values()) {
-        if (trackerSearch.nextQuery) {
+        if (trackerSearch.state === 'done' && trackerSearch.nextQuery) {
           if (prepSelectedTrackerIds.indexOf(trackerSearch.id) !== -1) {
             return true;
           }

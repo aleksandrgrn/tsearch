@@ -89,8 +89,37 @@ class Tracker extends React.Component {
   }
 
   componentWillUnmount() {
+    this.cancelRetry();
     this.trackerStore.deattach();
   }
+
+  cancelRetry = () => {
+    document.removeEventListener('visibilitychange', this.handleReturn);
+    this.leftSearch = false;
+    this.pendingChallenge = null;
+  };
+
+  handleChallenge = event => {
+    // Background tabs and separate windows do not imply a return to this tab.
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    this.cancelRetry();
+    this.pendingChallenge = this.trackerSearchStore.challengeRequired;
+    document.addEventListener('visibilitychange', this.handleReturn);
+  };
+
+  handleReturn = () => {
+    if (document.hidden) {
+      this.leftSearch = true;
+      return;
+    }
+    if (!this.leftSearch) return;
+    const challenge = this.pendingChallenge;
+    this.cancelRetry();
+    const trackerSearch = this.trackerSearchStore;
+    if (trackerSearch && trackerSearch.challengeRequired === challenge) {
+      trackerSearch.retryChallenge();
+    }
+  };
 
   handleClick = (e) => {
     e.preventDefault();
@@ -141,7 +170,7 @@ class Tracker extends React.Component {
       } else
       if (trackerSearchStore.challengeRequired) {
         searchState = (
-          <a className="tracker__challenge" target="_blank" href={trackerSearchStore.challengeRequired.url || tracker.meta.trackerURL}
+          <a className="tracker__challenge" onClick={this.handleChallenge} target="_blank" href={trackerSearchStore.challengeRequired.url || tracker.meta.trackerURL}
              title={chrome.i18n.getMessage('passChallenge')}/>
         );
       } else {

@@ -724,7 +724,7 @@ const track = params => {
       cid: uuid,
       an: 'tms',
       aid: 'tms-v3',
-      av: "4.0.1"
+      av: "4.0.2"
     };
     return Object.assign({}, defaultParams, params);
   }).then(params => {
